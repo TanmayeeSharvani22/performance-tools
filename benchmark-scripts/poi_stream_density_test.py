@@ -99,6 +99,30 @@ class LatencySelectionTest(unittest.TestCase):
             raw, "Camera_01-3", "max", "new_camera", required_cameras={"Camera_01"})
         self.assertEqual(sel["latency_ms"], 30.0)
 
+    def test_startup_only_unscaled_camera_does_not_invalidate(self):
+        steady = 10_000
+        raw = {"vlm": _source([
+            _sample("Camera_01", 20_000, 2200),
+            _sample("Camera_01-3", 20_000, 1900),
+            _sample("Camera_02", 1000, 400),
+        ], steady_ms=steady)}
+        sel = self.bench._calculate_latency_from_metrics(
+            raw, "Camera_01-3", "max", "all_cameras",
+            required_cameras={"Camera_01", "Camera_01-3"})
+        self.assertEqual((sel["latency_ms"], sel["camera"]), (2200.0, "Camera_01"))
+        self.assertIn("no events in window: Camera_02", sel["reason"])
+        self.assertEqual(psd._determine_status(sel, True, "Camera_01-3", 10000)[0],
+                         psd.STATUS_PASS)
+
+    def test_unscaled_camera_with_samples_is_still_judged(self):
+        raw = {"vlm": _source([_sample("Camera_01", 1000, 2200),
+                               _sample("Camera_02", 1000, 12000)])}
+        sel = self.bench._calculate_latency_from_metrics(
+            raw, None, "max", "all_cameras", required_cameras={"Camera_01"})
+        self.assertEqual((sel["latency_ms"], sel["camera"]), (12000.0, "Camera_02"))
+        self.assertEqual(psd._determine_status(sel, True, None, 10000)[0],
+                         psd.STATUS_FAIL)
+
     def test_non_positive_camera_is_not_hidden_by_worst_case(self):
         raw = {"vlm": _source([_sample("Camera_01", 1000, 0),
                                _sample("Camera_01-2", 1000, 200)])}
@@ -304,7 +328,7 @@ class RunStatusTest(unittest.TestCase):
         self.assertEqual(it["status"], psd.STATUS_INVALID)
         self.assertIn("active camera(s) Camera_01", it["status_reason"])
 
-    def test_startup_only_camera_is_required(self):
+    def test_startup_only_unscaled_camera_does_not_invalidate_run(self):
         steady = 10_000
         results, _ = self._run([{
             "vlm": _source([_sample("Camera_01", 20_000, 300),
@@ -312,8 +336,8 @@ class RunStatusTest(unittest.TestCase):
             "alerts": _alerts([]),
         }], max_iterations=1)
         it = results["iterations"][0]
-        self.assertEqual(it["status"], psd.STATUS_INVALID)
-        self.assertIn("Camera_02", it["status_reason"])
+        self.assertEqual(it["status"], psd.STATUS_PASS)
+        self.assertIn("no events in window: Camera_02", it["latency_reason"])
         self.assertEqual(it["per_camera"]["Camera_02"]["startup_count"], 1)
 
 

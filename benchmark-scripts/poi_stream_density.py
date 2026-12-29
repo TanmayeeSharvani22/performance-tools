@@ -150,7 +150,6 @@ class StreamDensityBenchmark:
         invalid_metrics = None
         max_iterations = 1 if self.config.single_run else self.config.max_iterations
         steady_state = self.config.latency_window == "steady_state"
-        active_cameras: set = set()
         
         for iteration in range(1, max_iterations + 1):
             # Get new component name for this iteration
@@ -220,11 +219,11 @@ class StreamDensityBenchmark:
             _save_alert_thumbnails(self.config.results_dir, iteration=iteration, since=iteration_start)
             
             # Calculate latency from raw metrics (PURE PERFORMANCE TOOLS LOGIC)
-            # Every camera running at this density must have KPI samples:
-            # all scaled cameras, plus any camera seen earlier or seen only
-            # during this iteration's start-up.
-            active_cameras.update(self._expected_cameras(num_scenes))
-            active_cameras.update(_cameras_with_samples(raw_metrics))
+            # Only the scaled cameras must have KPI samples. Other configured
+            # cameras (e.g. Camera_02) are judged only when they produce
+            # samples: a camera that saw no person of interest is not a
+            # stopped pipeline.
+            active_cameras = self._expected_cameras(num_scenes)
             selection = self._calculate_latency_from_metrics(
                 raw_metrics, 
                 component_filter=new_component,
@@ -398,8 +397,9 @@ class StreamDensityBenchmark:
         VLM metrics are the primary source. The alerts API is used only when
         the VLM source has no samples in the window, and the selection
         records which source was used and why. Camera ids match exactly.
-        In all_cameras scope every camera in *required_cameras* (cameras
-        measured in earlier iterations) must have samples.
+        In all_cameras scope every camera in *required_cameras* (the scaled
+        cameras) must have samples; other cameras are judged only when they
+        have samples and are reported as idle otherwise.
 
         Returns a dict with latency_ms (None when nothing valid exists),
         source, scope, camera, sample_count, startup_sample_count,
@@ -1010,16 +1010,6 @@ def _per_camera(data: Dict[str, Any], key: str) -> Dict[str, Dict[str, Any]]:
     }
 
 
-def _cameras_with_samples(raw_metrics: Dict[str, Any]) -> set:
-    """Camera ids with KPI or start-up samples in any source."""
-    return {
-        cam
-        for source in ("vlm", "alerts")
-        for cam in ((raw_metrics.get(source) or {}).get("ids") or {})
-        if cam != AGGREGATE_VLM_ID
-    }
-
-
 def _select_from_source(
     source: str,
     data: Dict[str, Any],
@@ -1032,8 +1022,10 @@ def _select_from_source(
 
     Returns a selection with latency_ms=None when the source has samples but
     not for a camera the KPI requires (the new camera, or in all_cameras
-    scope any active camera in *required_cameras*); that iteration is INVALID
+    scope any camera in *required_cameras*); that iteration is INVALID
     rather than silently dropping the camera or using another source.
+    Cameras outside *required_cameras* with no KPI samples are listed as
+    idle in the reason without invalidating the iteration.
     """
     key = f"{metric_type}_ms"
     ids = data.get("ids") or {}
@@ -1094,6 +1086,9 @@ def _select_from_source(
         stats = measured[AGGREGATE_VLM_ID]
         selection.update(latency_ms=stats[key], sample_count=stats["count"],
                          reason=f"{source} {metric_type} from aggregate id (no per-camera ids)")
+    idle = sorted(cam for cam, v in per_camera.items() if not v["count"])
+    if idle:
+        selection["reason"] += f"; no events in window: {', '.join(idle)}"
     return selection
 
 
