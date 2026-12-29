@@ -234,6 +234,9 @@ class StreamDensityBenchmark:
             status, status_reason = _determine_status(
                 selection, got_alert, new_component, self.config.target_latency_ms
             )
+            status, status_reason = _apply_liveness(
+                status, status_reason, self._stalled_pipelines()
+            )
             
             metrics = IterationMetrics(
                 num_scenes=num_scenes,
@@ -603,6 +606,19 @@ class StreamDensityBenchmark:
             capture_output=True
         )
     
+    def _stalled_pipelines(self) -> List[str]:
+        """Pipelines not processing frames, so a camera with no events is not
+        mistaken for a stopped one. Empty when healthy or when the app cannot
+        tell (older scale script, no pipeline containers)."""
+        result = subprocess.run(
+            [sys.executable, str(self.scale_script), "--app_dir", str(self.app_dir),
+             "--check_pipelines"],
+            capture_output=True, text=True
+        )
+        if result.returncode != 1:
+            return []
+        return [name for name in result.stdout.strip().split(",") if name]
+
     def _is_poi_healthy(self) -> bool:
         """Check if POI services are already running"""
         result = subprocess.run(
@@ -1114,6 +1130,18 @@ def _determine_status(
     if latency <= target_latency_ms:
         return STATUS_PASS, f"{latency:.0f}ms <= {target_latency_ms:.0f}ms"
     return STATUS_FAIL, f"{latency:.0f}ms > {target_latency_ms:.0f}ms"
+
+
+def _apply_liveness(status: str, reason: str, stalled: List[str]) -> tuple:
+    """A passing round is INVALID when a pipeline stopped processing frames.
+
+    Cameras that merely saw no person of interest are not penalised, but a
+    stalled pipeline silently produces no samples, so its round cannot be
+    trusted. A real FAIL (latency over target) is kept as is.
+    """
+    if stalled and status == STATUS_PASS:
+        return STATUS_INVALID, f"pipeline not processing frames: {', '.join(stalled)}"
+    return status, reason
 
 
 # ---------------------------------------------------------------------------

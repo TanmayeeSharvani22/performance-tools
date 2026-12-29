@@ -255,7 +255,7 @@ class VlmParserTest(unittest.TestCase):
 class RunStatusTest(unittest.TestCase):
     """An INVALID iteration makes the run INVALID even after earlier passes."""
 
-    def _run(self, raws, **config_overrides):
+    def _run(self, raws, stalled=(), **config_overrides):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         for name in ("benchmark_scale.py", "benchmark_alert.py", "benchmark_reset.py"):
@@ -270,6 +270,7 @@ class RunStatusTest(unittest.TestCase):
             bench,
             _get_new_component_name=lambda n: f"Camera_01-{n}" if n > 1 else None,
             _memory_safe=lambda: True,
+            _stalled_pipelines=lambda: list(stalled),
             _reset_poi_state=lambda: None,
             _scale_poi=lambda n: None,
             _wait_for_alert_with_retry=lambda c, s: True,
@@ -293,6 +294,21 @@ class RunStatusTest(unittest.TestCase):
         self.assertFalse(results["met_target"])
         self.assertEqual(results["max_scenes"], 1)
         self.assertTrue(any(f.startswith("poi_stream_density_") for f in os.listdir(out_dir)))
+
+    def test_stalled_pipeline_invalidates_otherwise_passing_run(self):
+        raws = [{"vlm": _source([_sample("Camera_01", 1000, 300)]), "alerts": _alerts([])}]
+        results, _ = self._run(list(raws), stalled=["lp-video-2"], max_iterations=1)
+        it = results["iterations"][0]
+        self.assertEqual(it["status"], psd.STATUS_INVALID)
+        self.assertIn("lp-video-2", it["status_reason"])
+
+        results, _ = self._run(list(raws), max_iterations=1)
+        self.assertEqual(results["iterations"][0]["status"], psd.STATUS_PASS)
+
+    def test_stalled_pipeline_does_not_hide_a_latency_fail(self):
+        self.assertEqual(
+            psd._apply_liveness(psd.STATUS_FAIL, "5000ms > 4000ms", ["lp-video-2"]),
+            (psd.STATUS_FAIL, "5000ms > 4000ms"))
 
     def test_baseline_camera_going_silent_invalidates_run(self):
         raws = [
